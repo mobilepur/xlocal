@@ -1,12 +1,12 @@
 package cmd
 
 import (
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/MobilePur/xlocal/internal/analyze"
+	"github.com/MobilePur/xlocal/internal/keychain"
 	"github.com/MobilePur/xlocal/internal/llm"
 	"github.com/MobilePur/xlocal/internal/project"
 	"github.com/MobilePur/xlocal/internal/settings"
@@ -58,13 +58,14 @@ func TestEffectiveProviderFallsBackToAnthropic(t *testing.T) {
 }
 
 func TestProviderStatus(t *testing.T) {
-	m := &settingsMenu{s: &settings.Settings{}, lookPath: func(name string) (string, error) {
-		if name == "claude" {
-			return "/bin/claude", nil
+	store := keychain.NewInMemory()
+	m := &settingsMenu{s: &settings.Settings{}, store: store, checkLogin: func(p llm.Provider) llm.LoginState {
+		if p == llm.ClaudeCLI {
+			return llm.LoggedOut
 		}
-		return "", errors.New("not found")
+		return llm.NotInstalled
 	}}
-	if got := m.providerStatus(llm.ClaudeCLI); got != "claude found" {
+	if got := m.providerStatus(llm.ClaudeCLI); got != "claude not signed in" {
 		t.Errorf("claude = %q", got)
 	}
 	if got := m.providerStatus(llm.CodexCLI); got != "codex not found" {
@@ -73,9 +74,26 @@ func TestProviderStatus(t *testing.T) {
 	if got := m.providerStatus(llm.Anthropic); !strings.Contains(got, "no API key") {
 		t.Errorf("anthropic without key = %q", got)
 	}
-	m.s.Keys = []string{"a", "b"}
+	m.s.Keys, m.s.DefaultKey = []string{"a", "b"}, "a"
+	if got := m.providerStatus(llm.Anthropic); got != `key "a" missing from keychain` {
+		t.Errorf("anthropic with orphaned key = %q", got)
+	}
+	_ = store.Set("a", "sk-ant-x")
 	if got := m.providerStatus(llm.Anthropic); got != "2 keys stored" {
 		t.Errorf("anthropic with keys = %q", got)
+	}
+}
+
+func TestLoginStateIsCheckedOncePerMenu(t *testing.T) {
+	calls := 0
+	m := &settingsMenu{s: &settings.Settings{}, checkLogin: func(llm.Provider) llm.LoginState {
+		calls++
+		return llm.LoggedIn
+	}}
+	m.providerStatus(llm.ClaudeCLI)
+	m.providerStatus(llm.ClaudeCLI)
+	if calls != 1 {
+		t.Errorf("checkLogin called %d times, want 1", calls)
 	}
 }
 
@@ -89,25 +107,31 @@ func TestNeedsProviderSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	pc := &projectContext{Root: root, Resolver: resolver}
+	store := keychain.NewInMemory()
 	open := []analyze.Missing{{FilePath: filepath.Join(root, "A.xcstrings")}}
 	covered := []analyze.Missing{{FilePath: filepath.Join(pinned, "B.xcstrings")}}
 
-	if !needsProviderSetup(&settings.Settings{}, "", open, pc) {
+	if !needsProviderSetup(&settings.Settings{}, store, "", open, pc) {
 		t.Error("a fresh install must ask for a provider")
 	}
-	if needsProviderSetup(&settings.Settings{}, "", covered, pc) {
+	if needsProviderSetup(&settings.Settings{}, store, "", covered, pc) {
 		t.Error("the project config already names a provider")
 	}
-	if !needsProviderSetup(&settings.Settings{Provider: "anthropic"}, "", open, pc) {
+	if !needsProviderSetup(&settings.Settings{Provider: "anthropic"}, store, "", open, pc) {
 		t.Error("choosing the API without a key must ask again")
 	}
-	if needsProviderSetup(&settings.Settings{Provider: "codex-cli"}, "", open, pc) {
+	if needsProviderSetup(&settings.Settings{Provider: "codex-cli"}, store, "", open, pc) {
 		t.Error("a global provider is already set")
 	}
-	if needsProviderSetup(&settings.Settings{Keys: []string{"default"}}, "", open, pc) {
+	orphaned := &settings.Settings{Keys: []string{"default"}, DefaultKey: "default"}
+	if !needsProviderSetup(orphaned, store, "", open, pc) {
+		t.Error("a key missing from the keychain must ask again")
+	}
+	_ = store.Set("default", "sk-ant-x")
+	if needsProviderSetup(orphaned, store, "", open, pc) {
 		t.Error("existing API key users must not be asked")
 	}
-	if needsProviderSetup(&settings.Settings{}, "work", open, pc) {
+	if needsProviderSetup(&settings.Settings{}, store, "work", open, pc) {
 		t.Error("--key implies the API provider")
 	}
 }
@@ -124,7 +148,9 @@ func TestModelHelpMentionsAliasesOnlyWhereTheyExist(t *testing.T) {
 }
 
 func TestKeysLabel(t *testing.T) {
-	m := &settingsMenu{s: &settings.Settings{}}
+	store := keychain.NewInMemory()
+	_ = store.Set("work", "sk-ant-x")
+	m := &settingsMenu{s: &settings.Settings{}, store: store}
 	if got := m.keysLabel(llm.Anthropic); got != "no API key yet" {
 		t.Errorf("anthropic = %q", got)
 	}

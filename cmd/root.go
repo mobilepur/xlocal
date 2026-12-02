@@ -117,7 +117,7 @@ func runTranslateFlow() error {
 	if err != nil {
 		return err
 	}
-	if needsProviderSetup(globalSettings, flagKey, batch, pc) {
+	if needsProviderSetup(globalSettings, store, flagKey, batch, pc) {
 		if err := setupProviderForFirstRun(globalSettings); err != nil {
 			return err
 		}

@@ -3,7 +3,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -22,13 +21,52 @@ import (
 // `xlocal config global` to change things later. Every change is saved
 // immediately, so leaving at any point keeps what was set so far.
 type settingsMenu struct {
-	s        *settings.Settings
-	store    keychain.SecretStore
-	lookPath func(string) (string, error)
+	s          *settings.Settings
+	store      keychain.SecretStore
+	checkLogin func(llm.Provider) llm.LoginState
+	logins     map[llm.Provider]llm.LoginState // checked once per menu
 }
 
 func newSettingsMenu(s *settings.Settings) *settingsMenu {
-	return &settingsMenu{s: s, store: keychain.New(), lookPath: exec.LookPath}
+	return &settingsMenu{s: s, store: keychain.New(), checkLogin: checkLogin}
+}
+
+// checkLogin reports whether a subscription CLI is installed and signed in.
+// It is a variable so tests can replace it.
+var checkLogin = llm.NewLoginChecker().Check
+
+func (m *settingsMenu) login(p llm.Provider) llm.LoginState {
+	if state, ok := m.logins[p]; ok {
+		return state
+	}
+	if m.logins == nil {
+		m.logins = map[llm.Provider]llm.LoginState{}
+	}
+	m.logins[p] = m.checkLogin(p)
+	return m.logins[p]
+}
+
+// keyName is the API key xlocal would use: the default key, if any.
+func keyName(s *settings.Settings) string {
+	if s.DefaultKey != "" {
+		return s.DefaultKey
+	}
+	if len(s.Keys) > 0 {
+		return s.Keys[0]
+	}
+	return ""
+}
+
+// hasUsableKey reports whether the default API key is registered and its
+// secret is actually in the keychain. A key name without a keychain entry
+// (e.g. after a keychain reset) does not count.
+func hasUsableKey(s *settings.Settings, store keychain.SecretStore) bool {
+	name := keyName(s)
+	if name == "" {
+		return false
+	}
+	_, err := store.Get(name)
+	return err == nil
 }
 
 // runMenuForm runs a single-group form in which Esc backs out like Ctrl+C
@@ -132,10 +170,18 @@ func (m *settingsMenu) keysLabel(p llm.Provider) string {
 // providerStatus is the one-line hint shown next to a provider in the menu.
 func (m *settingsMenu) providerStatus(p llm.Provider) string {
 	if bin := cliBinary(p); bin != "" {
-		if _, err := m.lookPath(bin); err != nil {
+		switch m.login(p) {
+		case llm.NotInstalled:
 			return bin + " not found"
+		case llm.LoggedOut:
+			return bin + " not signed in"
+		case llm.LoggedIn:
+			return "signed in"
 		}
 		return bin + " found"
+	}
+	if len(m.s.Keys) > 0 && !hasUsableKey(m.s, m.store) {
+		return fmt.Sprintf("key %q missing from keychain", keyName(m.s))
 	}
 	switch n := len(m.s.Keys); n {
 	case 0:
@@ -207,19 +253,28 @@ func (m *settingsMenu) providerMenu() error {
 // up an API key.
 func (m *settingsMenu) afterProvider(p llm.Provider) error {
 	if bin := cliBinary(p); bin != "" {
-		if path, err := m.lookPath(bin); err != nil {
-			hint := "install Claude Code and sign in with `claude`"
+		signIn := "`" + llm.LoginCommand(p) + "`"
+		switch m.login(p) {
+		case llm.NotInstalled:
+			install := "Claude Code"
 			if p == llm.CodexCLI {
-				hint = "install Codex and sign in with `codex login`"
+				install = "Codex"
 			}
-			fmt.Println(ui.Warn.Render(fmt.Sprintf("⚠ %s not found in PATH — %s.", bin, hint)))
-		} else {
-			fmt.Println(ui.Dim.Render(fmt.Sprintf("Using %s. Make sure you are signed in with your subscription.", path)))
+			fmt.Println(ui.Warn.Render(fmt.Sprintf("⚠ %s not found in PATH — install %s, then sign in with %s.", bin, install, signIn)))
+		case llm.LoggedOut:
+			fmt.Println(ui.Warn.Render(fmt.Sprintf("⚠ %s is not signed in — run %s before translating.", bin, signIn)))
+		case llm.LoggedIn:
+			fmt.Println(ui.Dim.Render(fmt.Sprintf("%s is signed in.", bin)))
+		default:
+			fmt.Println(ui.Dim.Render(fmt.Sprintf("Make sure %s is signed in with your subscription (%s).", bin, signIn)))
 		}
 		fmt.Println(ui.Dim.Render("Each string starts a CLI process (slower than the API) and counts against your subscription limits."))
 		return nil
 	}
 
+	if len(m.s.Keys) > 0 && !hasUsableKey(m.s, m.store) {
+		return m.repairKey(keyName(m.s))
+	}
 	if len(m.s.Keys) == 0 {
 		var addNow bool
 		err := runMenuForm(huh.NewConfirm().
@@ -242,6 +297,38 @@ func (m *settingsMenu) afterProvider(p llm.Provider) error {
 		fmt.Println(ui.Dim.Render("Add one later with: xlocal config global"))
 	}
 	return nil
+}
+
+// repairKey handles a key that is registered but missing from the keychain:
+// enter its secret again, or drop the name.
+func (m *settingsMenu) repairKey(name string) error {
+	choice, ok, err := pick(
+		fmt.Sprintf("API key %q is missing from the keychain", name),
+		"It is registered in xlocal, but the macOS keychain has no secret for it.",
+		[]huh.Option[string]{
+			huh.NewOption("Enter the key again", "reenter"),
+			huh.NewOption("Remove it from xlocal", "remove"),
+			huh.NewOption("Leave it for now", "leave"),
+		}, "reenter")
+	if err != nil || !ok {
+		return err
+	}
+	switch choice {
+	case "reenter":
+		err = reenterKey(m.store, name)
+	case "remove":
+		m.s.RemoveKey(name)
+		if err = m.s.Save(); err == nil {
+			fmt.Printf("%s Key %q removed.\n", ui.Success.Render("✓"), name)
+			if len(m.s.Keys) == 0 {
+				return m.afterProvider(llm.Anthropic)
+			}
+		}
+	}
+	if errors.Is(err, huh.ErrUserAborted) {
+		return nil
+	}
+	return err
 }
 
 // modelMenu picks the model for the current provider.
@@ -413,9 +500,10 @@ func setupProviderForInit(projectConfig string) error {
 // has to ask for a provider: no subscription provider and no API key
 // globally, no --key, and at least one of the catalogs to translate has no
 // provider in its project config. Choosing the API without adding a key does
-// not count as set up.
-func needsProviderSetup(s *settings.Settings, keyFlag string, batch []analyze.Missing, pc *projectContext) bool {
-	if !effectiveProvider(s).NeedsAPIKey() || len(s.Keys) > 0 || keyFlag != "" {
+// not count as set up, and neither does a key name whose secret is missing
+// from the keychain.
+func needsProviderSetup(s *settings.Settings, store keychain.SecretStore, keyFlag string, batch []analyze.Missing, pc *projectContext) bool {
+	if !effectiveProvider(s).NeedsAPIKey() || keyFlag != "" || hasUsableKey(s, store) {
 		return false
 	}
 	for _, item := range batch {
@@ -429,14 +517,19 @@ func needsProviderSetup(s *settings.Settings, keyFlag string, batch []analyze.Mi
 // setupProviderForFirstRun asks for a provider before the first translation.
 // It fails if the user leaves without a usable choice.
 func setupProviderForFirstRun(s *settings.Settings) error {
-	fmt.Println(ui.Title.Render("Welcome to xlocal!") + " Which provider should xlocal use?")
-	if err := newSettingsMenu(s).providerMenu(); err != nil {
+	m := newSettingsMenu(s)
+	if len(s.Keys) > 0 {
+		fmt.Println(ui.Warn.Render(fmt.Sprintf("⚠ API key %q is missing from the macOS keychain.", keyName(s))) + " Which provider should xlocal use?")
+	} else {
+		fmt.Println(ui.Title.Render("Welcome to xlocal!") + " Which provider should xlocal use?")
+	}
+	if err := m.providerMenu(); err != nil {
 		return err
 	}
 	if s.Provider == "" {
 		return huh.ErrUserAborted
 	}
-	if effectiveProvider(s).NeedsAPIKey() && len(s.Keys) == 0 {
+	if effectiveProvider(s).NeedsAPIKey() && !hasUsableKey(s, m.store) {
 		return fmt.Errorf("no API key stored yet — add one or pick a subscription provider with: xlocal config global")
 	}
 	return nil

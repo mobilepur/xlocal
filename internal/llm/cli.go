@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -16,7 +17,8 @@ import (
 const cliTimeout = 3 * time.Minute
 
 // runner executes a binary with the prompt on stdin. It is a variable on the
-// backends so tests can replace it.
+// backends so tests can replace it. stdout is returned even when the command
+// fails, because Claude Code reports its errors there.
 type runner func(ctx context.Context, name string, args []string, stdin string) (stdout []byte, err error)
 
 func execRunner(ctx context.Context, name string, args []string, stdin string) ([]byte, error) {
@@ -35,9 +37,17 @@ func execRunner(ctx context.Context, name string, args []string, stdin string) (
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%s failed: %w: %s", name, err, tail(stderr.String()))
+		return stdout.Bytes(), fmt.Errorf("%s failed: %w%s", filepath.Base(name), err, detail(stderr.String()))
 	}
 	return stdout.Bytes(), nil
+}
+
+// detail formats a stderr tail for an error message ("" when empty).
+func detail(stderr string) string {
+	if t := tail(stderr); t != "" {
+		return ": " + t
+	}
+	return ""
 }
 
 func tail(s string) string {
@@ -81,22 +91,35 @@ type claudeResult struct {
 }
 
 func (c *Claude) Complete(ctx context.Context, prompt string) (string, error) {
-	out, err := c.run(ctx, c.Binary, c.args(), prompt)
-	if err != nil {
-		return "", err
-	}
+	out, runErr := c.run(ctx, c.Binary, c.args(), prompt)
 	var res claudeResult
 	if err := json.Unmarshal(out, &res); err != nil {
+		if runErr != nil {
+			return "", runErr
+		}
 		return "", fmt.Errorf("unexpected claude output: %w", err)
 	}
 	text := strings.TrimSpace(res.Result)
-	if res.IsError {
-		return "", fmt.Errorf("claude: %s", text)
+	if res.IsError || runErr != nil {
+		if text == "" {
+			return "", runErr
+		}
+		return "", fmt.Errorf("claude: %s%s", text, loginHint(ClaudeCLI, text))
 	}
 	if text == "" {
 		return "", fmt.Errorf("no text in response")
 	}
 	return text, nil
+}
+
+// loginHint suggests the sign-in command when a CLI error says the user is
+// not signed in.
+func loginHint(p Provider, msg string) string {
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "login") || strings.Contains(lower, "log in") || strings.Contains(lower, "sign in") {
+		return " — sign in with `" + LoginCommand(p) + "`"
+	}
+	return ""
 }
 
 // Codex translates through `codex exec` using the ChatGPT subscription login.
@@ -134,7 +157,7 @@ func (c *Codex) Complete(ctx context.Context, prompt string) (string, error) {
 	defer os.Remove(f.Name())
 
 	if _, err := c.run(ctx, c.Binary, c.args(f.Name()), prompt); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w%s", err, loginHint(CodexCLI, err.Error()))
 	}
 	data, err := os.ReadFile(f.Name())
 	if err != nil {
