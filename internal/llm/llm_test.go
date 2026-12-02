@@ -2,7 +2,9 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -95,5 +97,59 @@ func TestCodexCompleteRejectsEmptyOutput(t *testing.T) {
 	c := &Codex{run: func(context.Context, string, []string, string) ([]byte, error) { return nil, nil }}
 	if _, err := c.Complete(context.Background(), "x"); err == nil {
 		t.Error("expected an error for an empty response")
+	}
+}
+
+func TestClaudeCompleteReportsErrorFromStdoutOnFailure(t *testing.T) {
+	c := &Claude{run: func(context.Context, string, []string, string) ([]byte, error) {
+		return []byte(`{"result":"Not logged in · Please run /login","is_error":true}`), errors.New("claude failed: exit status 1")
+	}}
+	_, err := c.Complete(context.Background(), "x")
+	if err == nil || !strings.Contains(err.Error(), "Not logged in") || !strings.Contains(err.Error(), "claude auth login") {
+		t.Errorf("err = %v, want the CLI message plus a sign-in hint", err)
+	}
+}
+
+func TestClaudeCompleteKeepsRunErrorWithoutJSON(t *testing.T) {
+	c := &Claude{run: func(context.Context, string, []string, string) ([]byte, error) {
+		return nil, errors.New("claude failed: signal: killed")
+	}}
+	if _, err := c.Complete(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestLoginCheck(t *testing.T) {
+	found := func(string) (string, error) { return "/bin/x", nil }
+	missing := func(string) (string, error) { return "", errors.New("not found") }
+	exit1 := func() error {
+		err := exec.Command("sh", "-c", "exit 1").Run()
+		return err
+	}()
+
+	cases := []struct {
+		name string
+		p    Provider
+		look func(string) (string, error)
+		out  string
+		err  error
+		want LoginState
+	}{
+		{"claude signed in", ClaudeCLI, found, `{"loggedIn":true}`, nil, LoggedIn},
+		{"claude signed out", ClaudeCLI, found, `{"loggedIn":false}`, exit1, LoggedOut},
+		{"claude old CLI", ClaudeCLI, found, `unknown command`, exit1, LoginUnknown},
+		{"claude missing", ClaudeCLI, missing, "", nil, NotInstalled},
+		{"codex signed in", CodexCLI, found, "Logged in using ChatGPT", nil, LoggedIn},
+		{"codex signed out", CodexCLI, found, "Not logged in", exit1, LoggedOut},
+		{"codex other failure", CodexCLI, found, "", errors.New("boom"), LoginUnknown},
+		{"api", Anthropic, found, "", nil, LoginUnknown},
+	}
+	for _, tc := range cases {
+		c := &LoginChecker{lookPath: tc.look, run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(tc.out), tc.err
+		}}
+		if got := c.Check(tc.p); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

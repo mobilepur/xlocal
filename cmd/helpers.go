@@ -150,7 +150,40 @@ func resolveAPIKey(store keychain.SecretStore, s *settings.Settings, keyFlag str
 			name, strings.Join(s.Keys, ", "), name)
 	}
 
-	return store.Get(name)
+	secret, err := store.Get(name)
+	if err != nil {
+		return "", fmt.Errorf("API key %q is registered but missing from the macOS keychain — enter it again or pick a subscription provider with: xlocal config global", name)
+	}
+	return secret, nil
+}
+
+// reenterKey asks for the secret of an already registered key name and
+// stores it in the keychain again.
+func reenterKey(store keychain.SecretStore, name string) error {
+	var secret string
+	err := runMenuForm(
+		huh.NewInput().
+			Title(fmt.Sprintf("Anthropic API key %q", name)).
+			Description("Stored in the macOS keychain, never on disk. Get one at console.anthropic.com.").
+			EchoMode(huh.EchoModePassword).
+			Value(&secret).
+			Validate(validateAPIKey),
+	)
+	if err != nil {
+		return err
+	}
+	if err := store.Set(name, strings.TrimSpace(secret)); err != nil {
+		return err
+	}
+	fmt.Printf("%s Key %q stored in keychain.\n", ui.Success.Render("✓"), name)
+	return nil
+}
+
+func validateAPIKey(v string) error {
+	if !strings.HasPrefix(strings.TrimSpace(v), "sk-ant-") {
+		return fmt.Errorf("that doesn't look like an Anthropic API key (sk-ant-…)")
+	}
+	return nil
 }
 
 // addKeyInteractive prompts for a key name and secret, stores the secret in
@@ -178,12 +211,7 @@ func addKeyInteractive(store keychain.SecretStore, s *settings.Settings) (string
 			Description("Stored in the macOS keychain, never on disk. Get one at console.anthropic.com.").
 			EchoMode(huh.EchoModePassword).
 			Value(&secret).
-			Validate(func(v string) error {
-				if !strings.HasPrefix(strings.TrimSpace(v), "sk-ant-") {
-					return fmt.Errorf("that doesn't look like an Anthropic API key (sk-ant-…)")
-				}
-				return nil
-			}),
+			Validate(validateAPIKey),
 	)
 	if err != nil {
 		return "", err
@@ -317,6 +345,10 @@ func resolveClients(ctx context.Context, getKey func() (string, error), batch []
 				client, err = newCLICompleter(provider, alias)
 				if err != nil {
 					return nil, nil, err
+				}
+				// Fail before the first string instead of once per string.
+				if checkLogin(provider) == llm.LoggedOut {
+					return nil, nil, fmt.Errorf("%s is not signed in — run `%s`, or pick another provider with: xlocal config global", cliBinary(provider), llm.LoginCommand(provider))
 				}
 				label = string(provider)
 				if m := cliModel(provider, alias); m != "" {

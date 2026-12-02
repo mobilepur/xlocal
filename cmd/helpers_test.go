@@ -4,10 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/MobilePur/xlocal/internal/analyze"
 	"github.com/MobilePur/xlocal/internal/anthropic"
+	"github.com/MobilePur/xlocal/internal/keychain"
 	"github.com/MobilePur/xlocal/internal/llm"
 	"github.com/MobilePur/xlocal/internal/project"
 	"github.com/MobilePur/xlocal/internal/settings"
@@ -112,6 +114,38 @@ func TestResolveClientsRejectsUnknownProvider(t *testing.T) {
 	_, _, err = resolveClients(context.Background(), func() (string, error) { return "key", nil }, batch, pc, &settings.Settings{})
 	if err == nil {
 		t.Fatal("expected an error for an unknown provider")
+	}
+}
+
+func TestResolveClientsFailsEarlyWhenCLIIsSignedOut(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	orig := checkLogin
+	checkLogin = func(llm.Provider) llm.LoginState { return llm.LoggedOut }
+	t.Cleanup(func() { checkLogin = orig })
+
+	root := t.TempDir()
+	writeTestConfig(t, root, `{"targetLanguages":["de"],"provider":"claude-cli"}`)
+	resolver, err := project.NewConfigResolver(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := &projectContext{Root: root, Resolver: resolver}
+	batch := []analyze.Missing{{FilePath: filepath.Join(root, "Root.xcstrings")}}
+	_, _, err = resolveClients(context.Background(), func() (string, error) { return "", nil }, batch, pc, &settings.Settings{})
+	if err == nil || !strings.Contains(err.Error(), "claude auth login") {
+		t.Errorf("err = %v, want a sign-in hint", err)
+	}
+}
+
+func TestResolveAPIKeyExplainsMissingKeychainEntry(t *testing.T) {
+	s := &settings.Settings{Keys: []string{"default"}, DefaultKey: "default"}
+	_, err := resolveAPIKey(keychain.NewInMemory(), s, "")
+	if err == nil || !strings.Contains(err.Error(), "missing from the macOS keychain") || !strings.Contains(err.Error(), "xlocal config global") {
+		t.Errorf("err = %v", err)
 	}
 }
 

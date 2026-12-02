@@ -95,6 +95,7 @@ By default xlocal calls the Anthropic API with an API key. As an alternative it 
 
 `xlocal init` always asks which provider to use — also in a project that already has a config, which it keeps unchanged. If you run `xlocal` before anything is set up, it asks the same question. Change it later with `xlocal config global` — a menu with submenus for provider, model and API keys — or per project via `provider` in `xlocal-config.json`. With a CLI provider no API key is requested.
 
+- The CLI must be signed in (`claude auth login` or `codex login`). The provider menu shows whether it is, and xlocal stops before translating if it is not.
 - `claude-cli` passes `model` (`sonnet`, `haiku`, `opus`, …) to `claude --model`.
 - `codex-cli` has no aliases: the Anthropic names are ignored and Codex uses its own default model. Set `model` to a Codex model name to choose another one.
 - Each string starts a CLI process, so this is slower than the API, and your subscription's usage limits apply. Codex also reads a lot of tokens per call.
