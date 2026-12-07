@@ -46,6 +46,9 @@ type Options struct {
 	Template            string // empty → DefaultTemplate
 	UntranslatableWords []string
 	FormalLanguages     []string
+	// ChunkSize is how many strings a batching provider gets per call:
+	// 0 = DefaultChunkSize, 1 = one call per string.
+	ChunkSize int
 }
 
 // BuildPrompt assembles the full prompt for one missing translation: the

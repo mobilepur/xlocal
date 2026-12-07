@@ -268,7 +268,7 @@ func (m *settingsMenu) afterProvider(p llm.Provider) error {
 		default:
 			fmt.Println(ui.Dim.Render(fmt.Sprintf("Make sure %s is signed in with your subscription (%s).", bin, signIn)))
 		}
-		fmt.Println(ui.Dim.Render("Each string starts a CLI process (slower than the API) and counts against your subscription limits."))
+		fmt.Println(ui.Dim.Render("Strings are sent to the CLI in chunks. Usage counts against your subscription limits."))
 		return nil
 	}
 

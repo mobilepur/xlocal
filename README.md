@@ -74,6 +74,7 @@ You can also run `xlocal` from a parent folder — it discovers Xcode and Androi
 | `untranslatableWords` | Brand/product names that must stay exactly as written |
 | `formalLanguages` | Languages that address the user formally (Sie/Vous) |
 | `provider` | `anthropic` (default, API key), `claude-cli` (Claude subscription) or `codex-cli` (ChatGPT subscription) — see [Providers](#providers) |
+| `chunkSize` | CLI providers only: strings per call (default 40, `1` = one call per string) |
 | `model` | `sonnet` (default), `haiku`, `opus`, or a full model ID — overrides the global setting |
 | `exclude` | Directory names or relative paths to skip |
 | `excludeKeys` | String keys xlocal never translates |
@@ -98,7 +99,8 @@ By default xlocal calls the Anthropic API with an API key. As an alternative it 
 - The CLI must be signed in (`claude auth login` or `codex login`). The provider menu shows whether it is, and xlocal stops before translating if it is not.
 - `claude-cli` passes `model` (`sonnet`, `haiku`, `opus`, …) to `claude --model`.
 - `codex-cli` has no aliases: the Anthropic names are ignored and Codex uses its own default model. Set `model` to a Codex model name to choose another one.
-- Each string starts a CLI process, so this is slower than the API, and your subscription's usage limits apply. Codex also reads a lot of tokens per call.
+- Starting a CLI is expensive, so these providers translate in chunks: up to `chunkSize` strings of one language per call, two calls at a time. Missing or invalid entries are asked for again, then one by one. With a `customPrompt`, which is written for one string, every string gets its own call.
+- Your subscription's usage limits apply. Codex also reads a lot of tokens per call.
 - xlocal only runs the unmodified CLI of the signed-in user and never touches its credentials. Whether a subscription may be used this way is up to the terms of Anthropic and OpenAI. Use the API key for shared or automated setups such as CI.
 
 ### Nested configuration (per folder)

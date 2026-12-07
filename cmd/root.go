@@ -146,6 +146,7 @@ func runTranslateFlow() error {
 			Template:            cfg.CustomPrompt,
 			UntranslatableWords: cfg.UntranslatableWords,
 			FormalLanguages:     cfg.FormalLanguages,
+			ChunkSize:           cfg.ChunkSize,
 		}
 	}
 
@@ -181,9 +182,24 @@ func runTranslateFlow() error {
 	return writeResults(ok, pc.Root)
 }
 
-// runTranslations executes the worker pool with live per-item output. optsFor
-// yields the translation options for a catalog path, so each item is prompted
-// with the config effective at its own catalog.
+// cliConcurrency is how many CLI processes run at once; each one is heavy.
+const (
+	apiConcurrency = 4
+	cliConcurrency = 2
+)
+
+// batches reports whether an item is translated together with others: the
+// backend has expensive calls, chunking is not switched off, and there is no
+// custom prompt (it is written for a single string).
+func batches(client llm.Completer, opts translate.Options) bool {
+	_, ok := client.(llm.Batcher)
+	return ok && opts.ChunkSize != 1 && opts.Template == ""
+}
+
+// runTranslations translates the batch with live output. API items run one
+// call per string; CLI items are grouped into chunks. optsFor yields the
+// translation options for a catalog path, so each item is prompted with the
+// config effective at its own catalog.
 func runTranslations(ctx context.Context, clientFor func(path string) llm.Completer, batch []analyze.Missing, optsFor func(path string) translate.Options) []translate.Result {
 	done := 0
 	total := len(batch)
@@ -195,7 +211,21 @@ func runTranslations(ctx context.Context, clientFor func(path string) llm.Comple
 	}
 	langWidth := ui.MaxLangWidth(langs)
 
-	return translate.Run(ctx, batch, 4, func(ctx context.Context, m analyze.Missing) (string, error) {
+	report := func(r translate.Result) {
+		done++
+		prefix := ui.Dim.Render(fmt.Sprintf("[%*d/%d]", counterWidth, done, total))
+		lang := ui.LangPadded(r.Missing.TargetLanguage, langWidth)
+		if r.Err != nil {
+			if ctx.Err() != nil {
+				return // don't spam lines for cancelled leftovers
+			}
+			fmt.Printf("%s %s %s  %s\n", prefix, lang, r.Missing.Key, ui.Error.Render("✗ "+r.Err.Error()))
+			return
+		}
+		fmt.Printf("%s %s %s %s\n", prefix, lang, ui.Dim.Render(r.Missing.Key+" →"), r.Translation)
+	}
+
+	single := func(ctx context.Context, m analyze.Missing) (string, error) {
 		if !m.IsPlural && !translate.HasTranslatableText(m.SourceText) {
 			return m.SourceText, nil
 		}
@@ -211,19 +241,78 @@ func runTranslations(ctx context.Context, clientFor func(path string) llm.Comple
 			return "", err
 		}
 		return cleaned, nil
-	}, func(r translate.Result) {
-		done++
-		prefix := ui.Dim.Render(fmt.Sprintf("[%*d/%d]", counterWidth, done, total))
-		lang := ui.LangPadded(r.Missing.TargetLanguage, langWidth)
-		if r.Err != nil {
-			if ctx.Err() != nil {
-				return // don't spam lines for cancelled leftovers
-			}
-			fmt.Printf("%s %s %s  %s\n", prefix, lang, r.Missing.Key, ui.Error.Render("✗ "+r.Err.Error()))
-			return
+	}
+
+	// Split into single items and items to chunk. Placeholder-only strings
+	// are copied without a call, so they never take a place in a chunk.
+	var singles, chunked []int
+	for i, m := range batch {
+		if batches(clientFor(m.FilePath), optsFor(m.FilePath)) && (m.IsPlural || translate.HasTranslatableText(m.SourceText)) {
+			chunked = append(chunked, i)
+		} else {
+			singles = append(singles, i)
 		}
-		fmt.Printf("%s %s %s %s\n", prefix, lang, ui.Dim.Render(r.Missing.Key+" →"), r.Translation)
+	}
+
+	results := make([]translate.Result, len(batch))
+
+	if len(singles) > 0 {
+		items := make([]analyze.Missing, len(singles))
+		concurrency := apiConcurrency
+		for n, i := range singles {
+			items[n] = batch[i]
+			if _, ok := clientFor(batch[i].FilePath).(llm.Batcher); ok {
+				concurrency = cliConcurrency
+			}
+		}
+		for n, r := range translate.Run(ctx, items, concurrency, single, report) {
+			results[singles[n]] = r
+		}
+	}
+
+	// Strings can share a call if backend, language, platform and prompt
+	// options are the same. The chunk size is part of the options.
+	group := func(i int) string {
+		m := batch[i]
+		return fmt.Sprintf("%p|%s|%s|%s|%+v", clientFor(m.FilePath), m.TargetLanguage, m.Platform, m.SourceLanguage, optsFor(m.FilePath))
+	}
+	var chunks [][]int
+	bySize := map[int][]int{}
+	var sizes []int
+	for _, i := range chunked {
+		size := optsFor(batch[i].FilePath).ChunkSize
+		if _, ok := bySize[size]; !ok {
+			sizes = append(sizes, size)
+		}
+		bySize[size] = append(bySize[size], i)
+	}
+	for _, size := range sizes {
+		chunks = append(chunks, translate.Chunks(bySize[size], size, group)...)
+	}
+	if len(chunks) == 0 {
+		return results
+	}
+
+	fmt.Println(ui.Dim.Render(fmt.Sprintf("%d strings in %d CLI call(s), %d at a time. Results appear as each chunk finishes.", len(chunked), len(chunks), cliConcurrency)))
+	finished := 0
+	translate.RunChunks(len(chunks), cliConcurrency, func(c int) []translate.Result {
+		items := make([]analyze.Missing, len(chunks[c]))
+		for n, i := range chunks[c] {
+			items[n] = batch[i]
+		}
+		path := items[0].FilePath
+		return translate.TranslateChunk(ctx, clientFor(path), items, optsFor(path), single)
+	}, func(c int, chunk []translate.Result) {
+		finished++
+		if ctx.Err() == nil {
+			fmt.Println(ui.Title.Render(fmt.Sprintf("Chunk %d/%d · %s · %d strings", finished, len(chunks), chunk[0].Missing.TargetLanguage, len(chunk))))
+		}
+		for n, r := range chunk {
+			results[chunks[c][n]] = r
+			report(r)
+		}
 	})
+	return results
 }
 
 // retryFailures offers one interactive retry round for failed translations.

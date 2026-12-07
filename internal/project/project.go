@@ -34,6 +34,8 @@ type Config struct {
 	Exclude             []string `json:"exclude,omitempty"`
 	ExcludeKeys         []string `json:"excludeKeys,omitempty"`
 	CustomPrompt        string   `json:"customPrompt,omitempty"`
+	// ChunkSize limits how many strings a CLI provider translates per call.
+	ChunkSize int `json:"chunkSize,omitempty"`
 	// AndroidResources lists resource roots relative to the declaring config.
 	AndroidResources      []string `json:"androidResources,omitempty"`
 	AndroidSourceLanguage string   `json:"androidSourceLanguage,omitempty"`
@@ -105,6 +107,9 @@ func Merge(base, override *Config) *Config {
 	}
 	if override.AndroidSourceLanguage != "" {
 		out.AndroidSourceLanguage = override.AndroidSourceLanguage
+	}
+	if override.ChunkSize != 0 {
+		out.ChunkSize = override.ChunkSize
 	}
 	if override.CustomPrompt != "" {
 		out.CustomPrompt = override.CustomPrompt
