@@ -14,6 +14,13 @@ type Completer interface {
 	Complete(ctx context.Context, prompt string) (string, error)
 }
 
+// Batcher marks backends where a call is expensive (a CLI process), so that
+// several strings should share one.
+type Batcher interface {
+	Completer
+	BatchesStrings()
+}
+
 // Provider selects the backend.
 type Provider string
 

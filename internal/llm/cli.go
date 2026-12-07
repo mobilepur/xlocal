@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// cliTimeout bounds a single CLI invocation; starting an agent process is
-// much slower than an API call.
-const cliTimeout = 3 * time.Minute
+// cliTimeout bounds a single CLI invocation; it has to cover a whole chunk of
+// strings.
+const cliTimeout = 10 * time.Minute
 
 // runner executes a binary with the prompt on stdin. It is a variable on the
 // backends so tests can replace it. stdout is returned even when the command
@@ -74,6 +74,9 @@ func NewClaude(model string) (*Claude, error) {
 	}
 	return &Claude{Binary: path, Model: model, run: execRunner}, nil
 }
+
+// BatchesStrings implements Batcher.
+func (c *Claude) BatchesStrings() {}
 
 func (c *Claude) args() []string {
 	// No tools, no persisted session, no user/project settings: a plain
@@ -137,6 +140,9 @@ func NewCodex(model string) (*Codex, error) {
 	}
 	return &Codex{Binary: path, Model: model, run: execRunner}, nil
 }
+
+// BatchesStrings implements Batcher.
+func (c *Codex) BatchesStrings() {}
 
 func (c *Codex) args(outFile string) []string {
 	// --ignore-user-config keeps the user's MCP servers and model choice out
