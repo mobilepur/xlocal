@@ -39,6 +39,10 @@ type Config struct {
 	// AndroidResources lists resource roots relative to the declaring config.
 	AndroidResources      []string `json:"androidResources,omitempty"`
 	AndroidSourceLanguage string   `json:"androidSourceLanguage,omitempty"`
+	// ReferenceCatalogs lists String Catalogs, relative to the declaring
+	// config, whose translations are copied for identical keys before any
+	// string goes to a model. The resolver makes them absolute.
+	ReferenceCatalogs []string `json:"referenceCatalogs,omitempty"`
 }
 
 // LoadConfigRaw reads a config without requiring any field to be set. Nested
@@ -113,6 +117,9 @@ func Merge(base, override *Config) *Config {
 	}
 	if override.CustomPrompt != "" {
 		out.CustomPrompt = override.CustomPrompt
+	}
+	if override.ReferenceCatalogs != nil {
+		out.ReferenceCatalogs = override.ReferenceCatalogs
 	}
 	out.UntranslatableWords = unionStrings(base.UntranslatableWords, override.UntranslatableWords)
 	out.ExcludeKeys = unionStrings(base.ExcludeKeys, override.ExcludeKeys)
@@ -259,6 +266,26 @@ func NewConfigResolver(root string) (*ConfigResolver, error) {
 	}
 	if _, ok := configs[root]; !ok {
 		configs[root] = &Config{}
+	}
+	// Reference catalogs belong to the config that names them. Resolve them
+	// here, so a nested config inheriting them still finds the same files.
+	for dir, cfg := range configs {
+		if len(cfg.ReferenceCatalogs) == 0 {
+			continue
+		}
+		resolved := make([]string, 0, len(cfg.ReferenceCatalogs))
+		for _, ref := range cfg.ReferenceCatalogs {
+			if strings.TrimSpace(ref) == "" {
+				return nil, fmt.Errorf("%s: referenceCatalogs must not contain empty paths", filepath.Join(dir, ConfigFileName))
+			}
+			if !filepath.IsAbs(ref) {
+				ref = filepath.Join(dir, ref)
+			}
+			resolved = append(resolved, filepath.Clean(ref))
+		}
+		cp := cfg.clone()
+		cp.ReferenceCatalogs = resolved
+		configs[dir] = cp
 	}
 	return &ConfigResolver{root: root, configs: configs, cache: map[string]*Config{}}, nil
 }

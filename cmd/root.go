@@ -75,19 +75,37 @@ func runTranslateFlow() error {
 	if err != nil {
 		return err
 	}
+	plan, err := planReferenceCopies(pc)
+	if err != nil {
+		return err
+	}
+	// Copies from reference catalogs need no model; only the rest is shown as
+	// missing and offered for translation.
+	reports = plan.withoutCopied(reports)
 	printStatus(reports, pc.Root)
+	printReferencePlan(plan, pc.Root, flagDryRun)
 
 	totalMissing := 0
 	for _, r := range reports {
 		totalMissing += len(r.Missing)
 	}
-	if totalMissing == 0 {
-		fmt.Println("\n" + ui.Success.Render("✓ All supported translations are complete!"))
+
+	if flagDryRun {
+		if totalMissing > 0 {
+			printDryRun(reports, pc)
+		}
 		return nil
 	}
 
-	if flagDryRun {
-		printDryRun(reports, pc)
+	if len(plan.Copies) > 0 {
+		fmt.Println()
+		if err := applyReferenceCopies(plan.Copies, pc.Root); err != nil {
+			return err
+		}
+	}
+
+	if totalMissing == 0 {
+		fmt.Println("\n" + ui.Success.Render("✓ All supported translations are complete!"))
 		return nil
 	}
 

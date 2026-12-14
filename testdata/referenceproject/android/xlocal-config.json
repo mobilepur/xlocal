@@ -1,0 +1,6 @@
+{
+  "targetLanguages": ["en", "de", "fr"],
+  "androidResources": ["app/src/main/res"],
+  "androidSourceLanguage": "en",
+  "referenceCatalogs": ["../ios/Localizable.xcstrings"]
+}

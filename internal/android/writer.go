@@ -195,7 +195,7 @@ func SaveTranslations(sourcePath, targetLanguage string, changes []Translation) 
 		d := owner[id]
 		n := d.byID[id]
 		if change.PluralForms == nil {
-			if strings.TrimSpace(old.Text) != "" {
+			if strings.TrimSpace(old.Text) != "" && !change.Replace {
 				continue
 			}
 			if source.Formatted != old.Formatted {
@@ -208,7 +208,7 @@ func SaveTranslations(sourcePath, targetLanguage string, changes []Translation) 
 		var additional strings.Builder
 		for _, q := range quantityOrder {
 			text, requested := change.PluralForms[q]
-			if !requested || strings.TrimSpace(old.PluralForms[q]) != "" {
+			if !requested || strings.TrimSpace(old.PluralForms[q]) != "" && !change.Replace {
 				continue
 			}
 			if source.Formatted != old.Formatted {
