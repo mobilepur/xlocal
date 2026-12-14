@@ -174,6 +174,7 @@ type configSkeleton struct {
 	Exclude               []string         `json:"exclude"`
 	ExcludeKeys           []string         `json:"excludeKeys"`
 	CustomPrompt          string           `json:"customPrompt"`
+	ReferenceCatalogs     []string         `json:"referenceCatalogs"`
 	AndroidResources      []string         `json:"androidResources,omitempty"`
 	AndroidSourceLanguage string           `json:"androidSourceLanguage,omitempty"`
 }
@@ -210,6 +211,7 @@ func createConfigSkeleton(dir string) (*project.Config, error) {
 		FormalLanguages:     []string{},
 		Exclude:             []string{},
 		ExcludeKeys:         []string{},
+		ReferenceCatalogs:   []string{},
 	}
 
 	skeleton.AndroidResources = androidRoots

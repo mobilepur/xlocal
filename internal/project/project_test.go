@@ -516,3 +516,27 @@ func TestFindCatalogsExcludeRelativePath(t *testing.T) {
 		t.Errorf("wrong catalog survived: %v", catalogs)
 	}
 }
+
+func TestReferenceCatalogsResolveFromDeclaringConfig(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ConfigFileName), []byte(`{"targetLanguages":["de"],"referenceCatalogs":["../ios/Localizable.xcstrings"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "feature")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, ConfigFileName), []byte(`{"formalLanguages":["de"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewConfigResolver(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(filepath.Dir(root), "ios", "Localizable.xcstrings")
+	for _, dir := range []string{root, nested} {
+		if got := r.Resolve(dir).ReferenceCatalogs; len(got) != 1 || got[0] != want {
+			t.Errorf("%s: referenceCatalogs = %v, want [%s]", dir, got, want)
+		}
+	}
+}

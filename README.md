@@ -80,6 +80,7 @@ You can also run `xlocal` from a parent folder — it discovers Xcode and Androi
 | `excludeKeys` | String keys xlocal never translates |
 | `androidResources` | Android resource roots, relative to the config that declares them (for example `["app/src/main/res"]`); required to include Android resources |
 | `androidSourceLanguage` | Language of Android's unqualified `values` resources; defaults to `en` |
+| `referenceCatalogs` | String Catalogs whose translations are copied for identical keys before anything goes to a model, relative to the config that declares them — see [Reference catalogs](#reference-catalogs) |
 | `customPrompt` | Optional: replace the built-in translation prompt (placeholders `{TARGET_LANGUAGE}`, `{KEY}`, `{SOURCE_TEXT}`) |
 
 `Pods`, `DerivedData`, `node_modules`, `build`, `Carthage` and hidden directories are always skipped. Strings marked **Don't Translate** in Xcode (`shouldTranslate: false`), Android resources with `translatable="false"`, and keys without any translatable source text are skipped as well.
@@ -112,9 +113,31 @@ Like Git, xlocal supports a config in **any** folder. The top-level `strategy` f
 - **`untranslatableWords` and `excludeKeys` accumulate.** A subfolder adds its own brand names / excluded keys on top of the inherited ones (deduplicated union).
 - **`provider` and `model` stay inherited while merging.** A nested merge config cannot switch them; an override config can.
 - **Android resource paths belong to the config that declares them.** Nested configs can add module roots. `androidSourceLanguage` is inherited while merging and can be changed in a nested config.
+- **`referenceCatalogs` belong to the config that declares them** and are inherited while merging; a nested config that sets the field replaces the list.
 - **`exclude` is scoped.** An `exclude` entry only skips directories within the subtree of the config that declares it.
 
 The project root is anchored at the **topmost config in the active merge chain**; an `override` config becomes the root when running inside its subtree. Create a nested config with `xlocal init` inside a subfolder — it detects the config above and creates a partial merge config that inherits from it.
+
+### Reference catalogs
+
+When an app exists on several platforms with the same localization keys, one catalog can be the reference for the others. Name it in `referenceCatalogs`:
+
+```json
+{
+  "targetLanguages": ["en", "de", "fr"],
+  "androidResources": ["app/src/main/res"],
+  "referenceCatalogs": ["../my-ios-app/Resources/Localizable.xcstrings"]
+}
+```
+
+Before anything is sent to a model, xlocal copies every translation the reference has for an identical key — no API key or subscription needed. Only keys and languages the reference lacks are translated by the model.
+
+- **Only reviewed values are copied:** string units in state `translated`. Plurals are copied when the reference has every category the target language needs (Android's French, Spanish, Italian and Portuguese also need `many`); otherwise the model fills them.
+- **The source text must match.** A key whose source text differs from the reference is not copied and is reported as a warning, since the reference would translate something else.
+- **The reference wins.** A translation that differs from the reference is replaced, because consistency across platforms is the point of the reference. `xlocal status` counts these as *replace*, and `xlocal --dry-run` lists every copy with the value it replaces — run it first.
+- **Android:** a catalog key matches a resource of the same name, or the name followed by its format arguments (`billedTimeSuffix %@` → `billedTimeSuffix`). Format specifiers become Java ones with explicit positions (`%@` → `%1$s`, `%lld` → `%1$d`) and must match the Android source's arguments. Plural variations become `<plurals>`.
+- **Xcode:** a catalog listed as reference is never written by this step. Other catalogs take the reference's values for identical keys.
+- With several reference catalogs, the first one that has a key wins.
 
 ## Conventions
 

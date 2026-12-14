@@ -26,6 +26,9 @@ type Catalog struct {
 type Translation struct {
 	Key, Text   string
 	PluralForms map[string]string
+	// Replace overwrites existing values. Without it, only empty values and
+	// missing plural quantities are filled.
+	Replace bool
 }
 
 func ResourceID(key string, plural bool) string {

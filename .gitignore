@@ -1,5 +1,5 @@
 # Local reference copy of the original Pitchview Translator (never published)
-reference/
+/reference/
 
 # Build artifacts
 dist/
